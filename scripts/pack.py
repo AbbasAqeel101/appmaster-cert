@@ -4,7 +4,8 @@ AppMaster SSL pack tool.
 
   pack.py needs-renewal [--pack pack.json] [--days 45]
       Prints "true" or "false" (also written to $GITHUB_OUTPUT as `renew`).
-      true  -> pack.json is missing, unreadable, or expires in less than --days days.
+      true  -> pack.json is missing, unreadable, or close to expiry
+               (fewer than min(--days, half of the certificate lifetime) days left).
 
   pack.py build --live <letsencrypt live dir> --domain i.appmaster.app [--out pack.json]
       Builds pack.json in the same format the Feather/AppMaster app already reads
@@ -46,12 +47,22 @@ def set_output(key: str, value: str) -> None:
 
 
 def needs_renewal(pack_path: pathlib.Path, days: int) -> bool:
+    """Renew when the time left is below min(days, half of the certificate lifetime).
+
+    The lifetime is read from the certificate itself, so this keeps working when
+    Let's Encrypt shortens certificates (90 -> 64 days in Feb 2027 -> 45 days in Feb 2028).
+    """
     try:
         data = json.loads(pack_path.read_text(encoding="utf-8"))
         leaf = first_cert(data["cert"])
+        lifetime = leaf.not_valid_after_utc - leaf.not_valid_before_utc
+        threshold = min(dt.timedelta(days=days), lifetime / 2)
         left = leaf.not_valid_after_utc - dt.datetime.now(dt.timezone.utc)
-        print(f"certificate for {cn(leaf.subject)} expires in {left.days} days")
-        return left < dt.timedelta(days=days)
+        print(
+            f"certificate for {cn(leaf.subject)}: lifetime {lifetime.days} days, "
+            f"{left.days} days left, renewing when fewer than {threshold.days} days are left"
+        )
+        return left < threshold
     except Exception as exc:  # missing / broken file -> issue a new one
         print(f"no usable pack.json ({exc}) -> renewal needed")
         return True
